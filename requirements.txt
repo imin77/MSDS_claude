@@ -1,3 +1,2 @@
 requests>=2.31.0
-truststore>=0.9.1
 pyinstaller>=6.0.0

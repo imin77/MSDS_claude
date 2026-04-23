@@ -10,18 +10,14 @@ from urllib.parse import urljoin
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-import warnings
 import urllib3
 
 import requests
-from requests.exceptions import ConnectionError, Timeout, RequestException, SSLError
+from requests.exceptions import ConnectionError, Timeout, RequestException
 
-# Use the Windows certificate store when available (corporate proxy environments)
-try:
-    import truststore
-    truststore.inject_into_ssl()
-except ImportError:
-    pass
+# SSL certificate verification is disabled for corporate proxy compatibility.
+# Suppress the resulting InsecureRequestWarning globally.
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 # ---------------------------------------------------------------------------
@@ -142,22 +138,27 @@ def _extract_pdf_url(html_bytes: bytes, page_url: str) -> str | None:
     return None
 
 
-def _safe_get(session: requests.Session, url: str, headers: dict,
-              timeout: int) -> requests.Response:
+def _make_session() -> requests.Session:
     """
-    GET with automatic SSL fallback for corporate proxy/inspection environments.
-    On SSLError the request is retried without certificate verification.
+    Create a requests Session with:
+    - SSL verification disabled (corporate proxy / self-signed cert environments)
+    - Windows / OS system proxy settings applied automatically
     """
+    import urllib.request as _urllib_req
+
+    session = requests.Session()
+    session.verify = False  # disable SSL verification globally for this session
+
+    # Apply OS / Windows system proxy settings (reads IE/system proxy on Windows)
     try:
-        return session.get(url, headers=headers, timeout=timeout)
-    except SSLError as exc:
-        logger.warning(
-            "SSL 인증서 오류 감지 (기업 보안 프록시 환경으로 추정). "
-            "인증서 검증 없이 재시도합니다. 원인: %s", exc
-        )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
-            return session.get(url, headers=headers, timeout=timeout, verify=False)
+        sys_proxies = _urllib_req.getproxies()
+        if sys_proxies:
+            session.proxies.update(sys_proxies)
+            logger.info("시스템 프록시 적용: %s", list(sys_proxies.keys()))
+    except Exception as exc:
+        logger.debug("프록시 감지 실패 (무시): %s", exc)
+
+    return session
 
 
 def _fetch_pdf_bytes(session: requests.Session, url: str,
@@ -175,7 +176,7 @@ def _fetch_pdf_bytes(session: requests.Session, url: str,
         h.update(extra_headers)
 
     try:
-        resp = _safe_get(session, url, h, REQUEST_TIMEOUT)
+        resp = session.get(url, headers=h, timeout=REQUEST_TIMEOUT)
     except (ConnectionError, Timeout):
         raise
     except RequestException as exc:
@@ -203,10 +204,10 @@ def _fetch_pdf_bytes(session: requests.Session, url: str,
         if pdf_url:
             logger.info("HTML에서 PDF URL 발견: %s", pdf_url)
             try:
-                pdf_resp = _safe_get(
-                    session, pdf_url,
-                    {**h, "Referer": url, "Accept": "application/pdf,*/*"},
-                    REQUEST_TIMEOUT,
+                pdf_resp = session.get(
+                    pdf_url,
+                    headers={**h, "Referer": url, "Accept": "application/pdf,*/*"},
+                    timeout=REQUEST_TIMEOUT,
                 )
             except (ConnectionError, Timeout):
                 raise
@@ -250,7 +251,7 @@ def fetch_msds(product_code: str, save_folder: str,
     """
     folder = Path(save_folder)
     url_results = []
-    session = requests.Session()  # shared session keeps cookies across requests
+    session = _make_session()
 
     for idx, url_template in enumerate(BASE_URLS, start=1):
         url = url_template.format(code=product_code)

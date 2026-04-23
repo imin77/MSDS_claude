@@ -16,7 +16,6 @@ a = Analysis(
         'charset_normalizer',
         'certifi',
         'idna',
-        'truststore',
         'tkinter',
         'tkinter.ttk',
         'tkinter.filedialog',
