@@ -12,9 +12,11 @@ a = Analysis(
     hiddenimports=[
         'requests',
         'urllib3',
+        'urllib3.exceptions',
         'charset_normalizer',
         'certifi',
         'idna',
+        'truststore',
         'tkinter',
         'tkinter.ttk',
         'tkinter.filedialog',

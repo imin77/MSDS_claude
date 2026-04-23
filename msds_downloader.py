@@ -10,8 +10,18 @@ from urllib.parse import urljoin
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
+import warnings
+import urllib3
+
 import requests
-from requests.exceptions import ConnectionError, Timeout, RequestException
+from requests.exceptions import ConnectionError, Timeout, RequestException, SSLError
+
+# Use the Windows certificate store when available (corporate proxy environments)
+try:
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +142,24 @@ def _extract_pdf_url(html_bytes: bytes, page_url: str) -> str | None:
     return None
 
 
+def _safe_get(session: requests.Session, url: str, headers: dict,
+              timeout: int) -> requests.Response:
+    """
+    GET with automatic SSL fallback for corporate proxy/inspection environments.
+    On SSLError the request is retried without certificate verification.
+    """
+    try:
+        return session.get(url, headers=headers, timeout=timeout)
+    except SSLError as exc:
+        logger.warning(
+            "SSL 인증서 오류 감지 (기업 보안 프록시 환경으로 추정). "
+            "인증서 검증 없이 재시도합니다. 원인: %s", exc
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
+            return session.get(url, headers=headers, timeout=timeout, verify=False)
+
+
 def _fetch_pdf_bytes(session: requests.Session, url: str,
                      extra_headers: dict | None = None) -> bytes | None:
     """
@@ -147,7 +175,7 @@ def _fetch_pdf_bytes(session: requests.Session, url: str,
         h.update(extra_headers)
 
     try:
-        resp = session.get(url, headers=h, timeout=REQUEST_TIMEOUT)
+        resp = _safe_get(session, url, h, REQUEST_TIMEOUT)
     except (ConnectionError, Timeout):
         raise
     except RequestException as exc:
@@ -175,10 +203,10 @@ def _fetch_pdf_bytes(session: requests.Session, url: str,
         if pdf_url:
             logger.info("HTML에서 PDF URL 발견: %s", pdf_url)
             try:
-                pdf_resp = session.get(
-                    pdf_url,
-                    headers={**h, "Referer": url, "Accept": "application/pdf,*/*"},
-                    timeout=REQUEST_TIMEOUT,
+                pdf_resp = _safe_get(
+                    session, pdf_url,
+                    {**h, "Referer": url, "Accept": "application/pdf,*/*"},
+                    REQUEST_TIMEOUT,
                 )
             except (ConnectionError, Timeout):
                 raise
@@ -266,13 +294,13 @@ def fetch_msds(product_code: str, save_folder: str,
             logger.warning("[%s] PDF 없음", label)
             url_results.append({"url": url, "result": "PDF 없음"})
 
-        except (ConnectionError, Timeout):
+        except (ConnectionError, Timeout) as exc:
             msg = "인터넷 연결 또는 서버 접속에 실패했습니다"
-            logger.error("[%s] %s", label, msg)
+            logger.error("[%s] %s – %s: %s", label, msg, type(exc).__name__, exc)
             url_results.append({"url": url, "result": msg})
         except RequestException as exc:
             msg = f"요청 오류: {exc}"
-            logger.error("[%s] %s", label, msg)
+            logger.error("[%s] %s – %s", label, msg, type(exc).__name__)
             url_results.append({"url": url, "result": msg})
 
     logger.info("두 경로 모두 PDF 없음 – 제품번호: %s", product_code)
